@@ -82,7 +82,7 @@ class BaseOperator:
     def __init__(self, task_id: str, retries: int = None, retry_delay: dt.timedelta = None,
                  retry_exponential_backoff: bool = None, max_retry_delay: dt.timedelta = None,
                  trigger_rule: str = TriggerRule.ALL_SUCCESS, sla: dt.timedelta = None, dag: DAG = None,
-                 doc: str = ""):
+                 depends_on_past: bool = None, doc: str = ""):
         dag = dag or (_current_dag[-1] if _current_dag else None)
         if dag is None:
             raise RuntimeError(f"task {task_id!r} created outside a DAG")
@@ -95,6 +95,8 @@ class BaseOperator:
         self.max_retry_delay = max_retry_delay or defaults.get("max_retry_delay", dt.timedelta(minutes=10))
         self.trigger_rule = trigger_rule
         self.sla = sla or defaults.get("sla")
+        self.depends_on_past = (depends_on_past if depends_on_past is not None
+                                else defaults.get("depends_on_past", False))
         self.doc = doc
         self.upstream_task_ids = set()
         self.downstream_task_ids = set()
