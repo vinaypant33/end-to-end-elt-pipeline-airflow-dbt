@@ -69,7 +69,7 @@ class Scheduler:
             "data_interval_start": start, "data_interval_end": end,
             "logical_date": start, "ds": start.date().isoformat(),
             "ti": TaskInstance(self, run_id, task.task_id, try_number),
-            "try_number": try_number, "params": self.params,
+            "try_number": try_number, "params": self.params, "sleep": self.sleep,
         }
 
     def _attempt(self, task, run_id, start, end, try_number):
