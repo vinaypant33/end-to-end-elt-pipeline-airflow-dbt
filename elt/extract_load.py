@@ -9,9 +9,11 @@ Each source table is pulled by its ``updated_at`` cursor:
 interval extracts the same window again instead of "everything until now".
 
 Raw tables are append-only history: every extracted version of a row is kept
-with ``_run_id`` and ``_extracted_at``. Re-running a run first deletes the rows
-that run loaded before, and the delete, insert and log row share one
-transaction - a run is either fully loaded or not at all.
+with ``_run_id``, ``_batch_id`` and ``_extracted_at``. Batch ids only grow, even
+when an old interval is re-run, so downstream incremental models can always
+ask for "rows with a batch id above the last one I saw". Re-running a run
+first deletes the rows that run loaded before, and the delete, insert and log
+row share one transaction - a run is either fully loaded or not at all.
 
 New source columns are added to the raw table automatically (schema drift).
 """
@@ -22,7 +24,7 @@ from .warehouse import Warehouse
 
 SOURCES = {"customers": "customer_id", "orders": "order_id", "payments": "payment_id"}
 EPOCH = "0000-00-00 00:00:00"
-META_COLS = ["_run_id", "_extracted_at"]
+META_COLS = ["_run_id", "_batch_id", "_extracted_at"]
 
 
 def _ts(value: dt.datetime) -> str:
@@ -32,9 +34,11 @@ def _ts(value: dt.datetime) -> str:
 def _sync_schema(wh: Warehouse, raw: str, source_cols: list) -> list:
     """Create the raw table, or add columns the source has gained. Returns added columns."""
     if not wh.exists(raw):
-        cols = ", ".join([f'"{c}"' for c in source_cols] + ["_run_id TEXT NOT NULL", "_extracted_at TEXT NOT NULL"])
+        cols = ", ".join([f'"{c}"' for c in source_cols] + ["_run_id TEXT NOT NULL", "_batch_id INTEGER NOT NULL",
+                                                         "_extracted_at TEXT NOT NULL"])
         wh.conn.execute(f"CREATE TABLE {raw} ({cols})")
         wh.conn.execute(f"CREATE INDEX ix_{raw}_run ON {raw} (_run_id)")
+        wh.conn.execute(f"CREATE INDEX ix_{raw}_batch ON {raw} (_batch_id)")
         return []
     added = [c for c in source_cols if c not in wh.columns(raw)]
     for c in added:
@@ -68,12 +72,15 @@ def extract_load(source: sqlite3.Connection, wh: Warehouse, table: str, run_id: 
     with wh.transaction() as conn:
         added = _sync_schema(wh, raw, source_cols)
         replaced = conn.execute(f"DELETE FROM {raw} WHERE _run_id = ?", (run_id,)).rowcount
+        batch_id = conn.execute("SELECT COALESCE(MAX(batch_id), 0) + 1 FROM _load_log").fetchone()[0]
         cols = ", ".join(f'"{c}"' for c in source_cols + META_COLS)
         marks = ", ".join("?" for _ in source_cols + META_COLS)
         conn.executemany(f"INSERT INTO {raw} ({cols}) VALUES ({marks})",
-                         [tuple(r) + (run_id, extracted_at) for r in rows])
+                         [tuple(r) + (run_id, batch_id, extracted_at) for r in rows])
         conn.execute("""INSERT OR REPLACE INTO _load_log
-                        (source_table, run_id, interval_end, watermark_from, watermark_to, rows_loaded)
-                        VALUES (?, ?, ?, ?, ?, ?)""", (table, run_id, end, start, new_watermark, len(rows)))
-    return {"table": table, "rows": len(rows), "watermark_from": start, "watermark_to": new_watermark,
+                        (source_table, run_id, interval_end, watermark_from, watermark_to, rows_loaded, batch_id)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                     (table, run_id, end, start, new_watermark, len(rows), batch_id))
+    return {"table": table, "rows": len(rows), "batch_id": batch_id, "watermark_from": start,
+            "watermark_to": new_watermark,
             "replaced": replaced, "new_columns": added}

@@ -4,8 +4,9 @@ behind the same small interface (see ``elt/adapters``, untested).
 Besides the modelled tables the warehouse holds two bookkeeping tables:
 
 * ``_load_log``  - one row per (source table, run): the high-watermark window
-  that run extracted and how many rows it loaded;
-* ``_model_state`` - per incremental model, the last run it processed.
+  that run extracted, how many rows it loaded, and a global, increasing
+  ``batch_id`` that is also stamped on every raw row;
+* ``_model_state`` - per incremental model, the highest batch it has processed.
 """
 import sqlite3
 from contextlib import contextmanager
@@ -18,14 +19,16 @@ CREATE TABLE IF NOT EXISTS _load_log (
     watermark_from TEXT NOT NULL,
     watermark_to   TEXT NOT NULL,
     rows_loaded    INTEGER NOT NULL,
+    batch_id       INTEGER NOT NULL,
     loaded_at      TEXT NOT NULL DEFAULT (datetime('now')),
     PRIMARY KEY (source_table, run_id)
 );
 CREATE TABLE IF NOT EXISTS _model_state (
     model          TEXT PRIMARY KEY,
+    last_batch_id  INTEGER NOT NULL,
     last_run_id    TEXT,
-    last_loaded_at TEXT,
-    rows_affected  INTEGER
+    rows_affected  INTEGER,
+    updated_at     TEXT NOT NULL DEFAULT (datetime('now'))
 );
 """
 
