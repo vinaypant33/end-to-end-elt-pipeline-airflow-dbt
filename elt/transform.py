@@ -96,15 +96,38 @@ def _create_table(conn, model: Model, params: dict) -> int:
     return conn.execute(f"SELECT COUNT(*) FROM {model.name}").fetchone()[0]
 
 
-def _merge(conn, model: Model, params: dict) -> int:
+def _stage_incoming(conn, model: Model, params: dict) -> list:
+    """Materialize the model's new rows in a temp table; add any new columns
+    to the target (on_schema_change = append_new_columns). Returns columns."""
     conn.execute("DROP TABLE IF EXISTS temp.__incoming")
     conn.execute(f"CREATE TEMP TABLE __incoming AS {model.sql}", params)
     cols = [r[1] for r in conn.execute("PRAGMA temp.table_info(__incoming)")]
+    existing = {r[1] for r in conn.execute(f"PRAGMA main.table_info({model.name})")}
+    for c in cols:
+        if c not in existing:
+            conn.execute(f"ALTER TABLE {model.name} ADD COLUMN {c}")
+    return cols
+
+
+def _merge(conn, model: Model, params: dict) -> int:
+    cols = _stage_incoming(conn, model, params)
     keys = [k.strip() for k in model.unique_key.split(",")]
     col_list = ", ".join(cols)
     updates = ", ".join(f"{c} = excluded.{c}" for c in cols if c not in keys)
     conn.execute(f"""INSERT INTO {model.name} ({col_list}) SELECT {col_list} FROM temp.__incoming WHERE true
                      ON CONFLICT ({', '.join(keys)}) DO UPDATE SET {updates}""")
+    return conn.execute("SELECT COUNT(*) FROM temp.__incoming").fetchone()[0]
+
+
+def _delete_insert(conn, model: Model, params: dict) -> int:
+    """Replace whole partitions: every ``partition_by`` value present in the
+    new rows is deleted from the target and inserted again."""
+    if not model.partition_by:
+        raise ValueError(f"{model.name}: delete_insert needs partition_by")
+    cols = ", ".join(_stage_incoming(conn, model, params))
+    conn.execute(f"""DELETE FROM {model.name} WHERE {model.partition_by} IN
+                     (SELECT DISTINCT {model.partition_by} FROM temp.__incoming)""")
+    conn.execute(f"INSERT INTO {model.name} ({cols}) SELECT {cols} FROM temp.__incoming")
     return conn.execute("SELECT COUNT(*) FROM temp.__incoming").fetchone()[0]
 
 
@@ -123,6 +146,8 @@ def run_model(wh: Warehouse, model: Model, run_id: str = "manual", full_refresh:
             rows, mode = _create_table(conn, model, params), "full"
         elif model.strategy == "merge":
             rows, mode = _merge(conn, model, params), "merge"
+        elif model.strategy == "delete_insert":
+            rows, mode = _delete_insert(conn, model, params), "delete_insert"
         else:
             raise ValueError(f"{model.name}: unknown strategy {model.strategy!r}")
         _save_state(conn, model.name, batch, run_id, rows)
