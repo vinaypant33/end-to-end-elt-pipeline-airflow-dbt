@@ -10,6 +10,7 @@ and each model becomes one task in the Airflow-style DAG:
     -- partition_by: order_date          delete_insert: partitions to replace
     -- depends_on: raw_orders, stg_payments
     -- tests: unique(order_id); not_null(order_id, customer_id)
+    -- check_cols: city, segment          snapshot: columns whose change opens a new version
 
 Incremental models read only new raw rows through the bound parameter
 ``:last_batch`` (0 on the first run or a full refresh) and the framework
@@ -131,6 +132,42 @@ def _delete_insert(conn, model: Model, params: dict) -> int:
     return conn.execute("SELECT COUNT(*) FROM temp.__incoming").fetchone()[0]
 
 
+def _snapshot(conn, model: Model, params: dict, first: bool) -> int:
+    """Type 2 history: a change in any ``check_cols`` closes the current row
+    (valid_to = the change's updated_at) and opens a new one. A key's first
+    version is valid from ``valid_from_first`` (e.g. created_at), so
+    point-in-time joins also work for facts older than the first extract."""
+    key = model.unique_key
+    checks = [c.strip() for c in model.config.get("check_cols", "").split(",") if c.strip()]
+    if not checks:
+        raise ValueError(f"{model.name}: snapshot needs check_cols")
+    updated = model.config.get("updated_at", "updated_at")
+    first_from = model.config.get("valid_from_first", updated)
+    if first:
+        conn.execute(f"DROP TABLE IF EXISTS {model.name}")
+        conn.execute(f"""CREATE TABLE {model.name} AS SELECT *, {first_from} AS valid_from,
+                         CAST(NULL AS TEXT) AS valid_to, 1 AS is_current FROM ({model.sql}) WHERE 0""", params)
+        conn.execute(f"CREATE UNIQUE INDEX ux_{model.name} ON {model.name} ({key}, valid_from)")
+    cols = _stage_incoming(conn, model, params)
+    col_list = ", ".join(cols)
+    changed = " OR ".join(f"i.{c} IS NOT t.{c}" for c in checks)
+    conn.execute(f"""CREATE TEMP TABLE __changed AS
+                     SELECT i.* FROM temp.__incoming i JOIN {model.name} t
+                       ON t.{key} = i.{key} AND t.is_current = 1
+                     WHERE ({changed}) AND i.{updated} > t.valid_from""")
+    conn.execute(f"""UPDATE {model.name} SET is_current = 0,
+                         valid_to = (SELECT c.{updated} FROM temp.__changed c WHERE c.{key} = {model.name}.{key})
+                     WHERE is_current = 1 AND {key} IN (SELECT {key} FROM temp.__changed)""")
+    conn.execute(f"""INSERT INTO {model.name} ({col_list}, valid_from, valid_to, is_current)
+                     SELECT {col_list}, {updated}, NULL, 1 FROM temp.__changed""")
+    inserted_new = conn.execute(f"""INSERT INTO {model.name} ({col_list}, valid_from, valid_to, is_current)
+                     SELECT {col_list}, {first_from}, NULL, 1 FROM temp.__incoming i
+                     WHERE NOT EXISTS (SELECT 1 FROM {model.name} t WHERE t.{key} = i.{key})""").rowcount
+    versions = conn.execute("SELECT COUNT(*) FROM temp.__changed").fetchone()[0]
+    conn.execute("DROP TABLE temp.__changed")
+    return versions + inserted_new
+
+
 def run_model(wh: Warehouse, model: Model, run_id: str = "manual", full_refresh: bool = False) -> dict:
     batch = _current_batch(wh)
     if model.materialized == "view":
@@ -142,7 +179,9 @@ def run_model(wh: Warehouse, model: Model, run_id: str = "manual", full_refresh:
     first = full_refresh or not wh.exists(model.name)
     params = {"last_batch": 0 if first else _last_batch(wh, model.name)}
     with wh.transaction() as conn:
-        if model.materialized == "table" or first:
+        if model.materialized == "snapshot":
+            rows, mode = _snapshot(conn, model, params, first), "snapshot"
+        elif model.materialized == "table" or first:
             rows, mode = _create_table(conn, model, params), "full"
         elif model.strategy == "merge":
             rows, mode = _merge(conn, model, params), "merge"
