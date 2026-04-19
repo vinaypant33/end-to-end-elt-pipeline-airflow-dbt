@@ -13,6 +13,7 @@ incremental pipeline worth building:
 Every day is generated from ``Random(f"{seed}-{day}")``, so the same days
 always produce the same rows.
 """
+import bisect
 import datetime as dt
 import random
 import sqlite3
@@ -125,17 +126,21 @@ def simulate_day(conn: sqlite3.Connection, day: dt.date, seed: int = 7) -> dict:
             conn.execute("UPDATE payments SET status = ?, updated_at = ? WHERE order_id = ?", (pay, ts, o["order_id"]))
         stats["order_updates"] += 1
 
-    # new orders from customers who exist by now
-    customers = [r[0] for r in conn.execute("SELECT customer_id FROM customers WHERE created_at <= ?",
-                                            (iso + " 23:59:59",))]
+    # new orders, each from a customer who already existed when it was placed
+    customers = conn.execute("SELECT created_at, customer_id FROM customers WHERE created_at <= ? "
+                             "ORDER BY created_at", (iso + " 23:59:59",)).fetchall()
+    created = [c[0] for c in customers]
     oid = _next_id(conn, "orders", "order_id")
     pid = _next_id(conn, "payments", "payment_id")
     weekend = day.weekday() >= 5
     for _ in range(rng.randint(50, 90) if weekend else rng.randint(35, 70)):
         ts = _ts(day, rng)
+        eligible = bisect.bisect_right(created, ts)
+        if not eligible:
+            continue
         amount = round(rng.lognormvariate(6.2, 0.7), 2)
         conn.execute("INSERT INTO orders VALUES (?, ?, 'placed', ?, ?, ?)",
-                     (oid, rng.choice(customers), amount, ts, ts))
+                     (oid, customers[rng.randrange(eligible)][1], amount, ts, ts))
         conn.execute("INSERT INTO payments VALUES (?, ?, ?, ?, 'authorized', ?, ?)",
                      (pid, oid, rng.choice(METHODS), amount, ts, ts))
         oid += 1
