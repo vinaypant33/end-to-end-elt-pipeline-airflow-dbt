@@ -2,7 +2,7 @@
 -- unique_key: order_id
 -- strategy: merge
 -- depends_on: raw_orders, stg_payments
--- tests: unique(order_id); not_null(order_id, customer_id, order_date, amount); accepted_values(status: placed, shipped, delivered, cancelled)
+-- tests: unique(order_id); not_null(order_id, customer_id, order_date, amount); accepted_values(status: placed, shipped, delivered, cancelled); relationships(customer_id -> dim_customers.customer_id)
 -- One row per order, current status. Each run merges only orders whose raw
 -- rows arrived after the last processed batch.
 WITH new_versions AS (
