@@ -1,0 +1,15 @@
+[project]
+name = "elt"
+version = "0.1.0"
+description = "End-to-end ELT: Airflow-style orchestration, incremental loads, SQL models and data tests on SQLite"
+requires-python = ">=3.9"
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=7"]
+snowflake = ["snowflake-connector-python>=3"]
+bigquery = ["google-cloud-bigquery>=3"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
