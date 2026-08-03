@@ -44,6 +44,17 @@ def test_customer_history_is_kept(env):
     assert gaps == wh.scalar("SELECT COUNT(*) FROM dim_customers WHERE is_current = 0")
 
 
+def test_rerunning_a_day_does_not_duplicate_or_lose_versions(env):
+    env.simulate_and_run(5)
+    wh = env.wh()
+    before = wh.scalar("SELECT COUNT(*) FROM raw_orders"), wh.scalar("SELECT SUM(net_revenue) FROM fct_daily_revenue")
+    run_id = "scheduled__2026-01-03T00:00:00"
+    env.scheduler.clear(run_id, "extract_load_orders")
+    assert env.scheduler.run(dt.datetime(2026, 1, 3), dt.datetime(2026, 1, 4)) == "success"
+    after = wh.scalar("SELECT COUNT(*) FROM raw_orders"), wh.scalar("SELECT SUM(net_revenue) FROM fct_daily_revenue")
+    assert before == after
+
+
 def test_flaky_source_is_retried(tmp_path):
     e = Env(tmp_path, params={"flaky_extract": 0.4})
     assert set(e.simulate_and_run(6).values()) == {"success"}
