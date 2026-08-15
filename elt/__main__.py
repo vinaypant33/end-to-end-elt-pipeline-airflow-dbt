@@ -6,6 +6,7 @@
     python -m elt backfill --start 2026-01-05 --end 2026-01-07
     python -m elt clear --date 2026-01-05 --task extract_load_orders
     python -m elt status --last 10            # grid of runs x tasks
+    python -m elt report --out docs/sample_report.md
     python -m elt query "SELECT * FROM fct_daily_revenue ORDER BY order_date DESC LIMIT 5"
 
 Everything lives in --dir (default ./warehouse): source.db, warehouse.db,
@@ -129,6 +130,19 @@ def cmd_status(args) -> None:
     print_status(Env(args.dir), args.last)
 
 
+def cmd_report(args) -> None:
+    from .report import build_report
+
+    env = Env(args.dir)
+    text = build_report(env.meta, Warehouse(env.warehouse_path))
+    if args.out:
+        with open(args.out, "w", encoding="utf-8") as f:
+            f.write(text)
+        print(f"wrote {args.out}")
+    else:
+        print(text)
+
+
 def cmd_query(args) -> None:
     rows = Warehouse(os.path.join(args.dir, "warehouse.db")).query(args.sql)
     if rows:
@@ -172,6 +186,10 @@ def main(argv=None) -> None:
     p = sub.add_parser("status", help="grid of the latest runs")
     p.add_argument("--last", type=int, default=14)
     p.set_defaults(func=cmd_status)
+
+    p = sub.add_parser("report", help="markdown run report: tasks, retries, SLA, volume, data quality")
+    p.add_argument("--out")
+    p.set_defaults(func=cmd_report)
 
     p = sub.add_parser("query", help="run SQL against the warehouse")
     p.add_argument("sql")
